@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>視写プリントメーカー（縦書き／横書き完全対応版）</title>
+
+<link href="https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&family=Noto+Serif+JP:wght@500;700&display=swap" rel="stylesheet" />
+
+<style>
+  :root{
+    --cell: 52px;     /* マス一辺 */
+    --line:#60bdfc;   /* グリッド線 */
+    --frame:#60bdfc;  /* 用紙外枠 */
+    --thin:1px;       /* 画面表示の線幅 */
+    --maxw: 1120px;   /* ページの最大幅 */
+    --gap: 16px;      /* 左右シート間のすきま */
+
+    /* 教科書体優先 → Klee One → Noto Serif JP → 明朝系 */
+    --font-kyokasho:
+      "UD Digi Kyokasho N-R","UD Digi Kyokasho N-B",
+      "Yu Kyokasho","YuKyokasho",
+      "Hiragino Kyoiku","HGS教科書体","HG教科書体",
+      "Klee One","Noto Serif JP",
+      "Hiragino Mincho ProN","Yu Mincho","MS Mincho",serif;
+  }
+
+  *{ box-sizing:border-box }
+  body{
+    margin:0; background:#fff; color:#111;
+    font-family: var(--font-kyokasho);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    -webkit-print-color-adjust:exact; print-color-adjust:exact;
+  }
+
+  /* ─ UI ─ */
+  header{
+    max-width:var(--maxw);
+    margin:16px auto 12px; padding:0 12px;
+    display:grid; gap:10px;
+  }
+  textarea{
+    width:100%; height:120px; resize:vertical;
+    padding:10px; font-size:16px; line-height:1.6;
+    border:1px solid #e5e7eb; border-radius:10px;
+    font-family: var(--font-kyokasho);
+  }
+  .controls{ display:flex; flex-wrap:wrap; gap:10px; align-items:center }
+  .ctrl{ display:flex; align-items:center; gap:8px; border:1px solid #e5e7eb; border-radius:999px; padding:8px 12px }
+  .ctrl label{ display:inline-flex; align-items:center; gap:4px; cursor:pointer }
+  input[type="range"]{ width:220px }
+  input[type="number"]{ width:84px; padding:6px 8px; border:1px solid #e5e7eb; border-radius:8px }
+  button{ border:0; border-radius:12px; padding:10px 16px; font-size:16px; color:#fff; background:#2563eb; cursor:pointer }
+  button.print{ background:#0ea5e9 }
+
+  /* ─ ページ構成 ─ */
+  main#pages{ display:block }
+  .page{
+    max-width:var(--maxw);
+    margin:0 auto 24px; padding:0 12px;
+    display:grid; grid-template-columns:1fr 1fr; gap:var(--gap);
+    break-inside: avoid; page-break-inside: avoid;
+  }
+  .page:not(:last-child){ break-after: page; page-break-after: always; }
+
+  /* ─ シート ─ */
+  .sheet{
+    border:3px solid var(--frame);
+    border-radius:10px;
+    padding:10px;
+  }
+  .title{ text-align:center; font-weight:700; margin-bottom:8px }
+
+  /* ─ グリッド領域 ─ */
+  .gridArea{
+    position:relative;
+    border-radius:4px; overflow:hidden;
+  }
+  /* 縦書き：右づめ */
+  body.mode-vertical .gridArea{ margin-left:auto; }
+  /* 横書き：左づめ */
+  body.mode-horizontal .gridArea{ margin-right:auto; }
+
+  /* SVG グリッド */
+  .gridSVG{
+    position:absolute; inset:0;
+    width:100%; height:100%; display:block; pointer-events:none;
+  }
+  .gridSVG path{
+    stroke: var(--line);
+    stroke-width: var(--thin);
+    fill:none; shape-rendering:crispEdges;
+    vector-effect: non-scaling-stroke;
+  }
+
+  /* ─ 文字配置コンテナ ─ */
+  .lines{ position:relative; }
+
+  /* 縦書き：列（右→左） */
+  body.mode-vertical .lines{
+    display:flex; flex-direction:row-reverse; align-items:flex-start;
+  }
+  body.mode-vertical .line{
+    display:flex; flex-direction:column;
+  }
+
+  /* 横書き：行（上→下） */
+  body.mode-horizontal .lines{
+    display:flex; flex-direction:column; align-items:flex-start;
+  }
+  body.mode-horizontal .line{
+    display:flex; flex-direction:row;
+  }
+
+  /* 1マス */
+  .cell{
+    width:var(--cell); height:var(--cell);
+    display:flex; align-items:center; justify-content:center;
+    font-size:calc(var(--cell) * 0.56);
+    line-height:1;
+    background:transparent; color:#111;
+    font-family: var(--font-kyokasho);
+  }
+
+  /* 縦書きセル（約物対応） */
+  body.mode-vertical .cell{
+    writing-mode: vertical-rl;
+    text-orientation: mixed;
+    font-feature-settings: "vert" 1, "vkna" 1;
+  }
+
+  /* 横書きセル */
+  body.mode-horizontal .cell{
+    writing-mode: horizontal-tb;
+    text-orientation: mixed;
+    font-feature-settings: normal;
+  }
+
+  @media print{
+    @page { size: A4; margin: 10mm; }
+    header{ display:none }
+    .page{ padding:0; max-width:none; gap:var(--gap) }
+    /* 印刷時は少し線を細く */
+    .gridSVG path{ stroke-width:.6px }
+  }
+</style>
+</head>
+<body class="mode-vertical">
+  <header>
+    <textarea id="text" placeholder="文章を入力（空白は空マス／改行は改段 or 改行）"></textarea>
+    <div class="controls">
+      <span class="ctrl">書き方
+        <label><input type="radio" name="mode" value="vertical" checked>縦書き</label>
+        <label><input type="radio" name="mode" value="horizontal">横書き</label>
+      </span>
+
+      <span class="ctrl">マス
+        <input type="range" id="size" min="36" max="88" value="52">
+        <b id="sizeVal">52px</b>
+      </span>
+
+      <span class="ctrl"><span id="rowsLabel">1列の行数</span>
+        <input type="number" id="rows" min="4" max="40" value="12">
+      </span>
+
+      <span class="ctrl">利き手
+        <label><input type="radio" name="hand" value="right" checked>右利き</label>
+        <label><input type="radio" name="hand" value="left">左利き</label>
+      </span>
+
+      <button id="make">作成</button>
+      <button class="print" onclick="window.print()">印刷</button>
+    </div>
+  </header>
+
+  <main id="pages"></main>
+
+<script>
+/* ===== ユーティリティ ===== */
+const $ = s => document.querySelector(s);
+const root = document.documentElement;
+const pagesEl = $('#pages');
+const sizeEl=$('#size'), sizeVal=$('#sizeVal'), rowsEl=$('#rows'), textEl=$('#text');
+const rowsLabelEl = $('#rowsLabel');
+
+/* イベントリスナ */
+sizeEl.addEventListener('input', ()=>{
+  root.style.setProperty('--cell', sizeEl.value+'px');
+  sizeVal.textContent = sizeEl.value+'px';
+  // マスサイズを変えたら再描画しないと横書きの改行位置がズレるため
+  render();
+});
+
+$('#make').addEventListener('click', render);
+
+document.querySelectorAll('input[name="hand"]').forEach(el=>{
+  el.addEventListener('change', render);
+});
+
+document.querySelectorAll('input[name="mode"]').forEach(el=>{
+  el.addEventListener('change', ()=>{
+    updateUILabel();
+    render();
+  });
+});
+
+/* 設定取得 */
+function currentHand(){ return document.querySelector('input[name="hand"]:checked').value; }
+function currentMode(){ return document.querySelector('input[name="mode"]:checked').value; }
+
+function updateUILabel(){
+  const mode = currentMode();
+  document.body.classList.toggle('mode-vertical', mode === 'vertical');
+  document.body.classList.toggle('mode-horizontal', mode === 'horizontal');
+  // モードによって入力欄の意味が変わるためラベルを変更
+  rowsLabelEl.textContent = (mode === 'vertical') ? '1列の文字数' : '1ページの行数';
+}
+
+/* クリーニング処理 */
+function sanitizeInput(raw){
+  let s = (raw || '').normalize('NFC');
+  s = s.replace(/\r\n?/g, '\n').replace(/\t/g, ' ');
+  s = s.replace(/\p{Zs}|\u3000/gu, ' ');
+  s = s.replace(/[\p{Cc}\p{Cf}]/gu, ch => (ch === '\n' ? '\n' : ''));
+  s = s.replace(/[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]/gu, '');
+  s = s.replace(/\p{M}+/gu, '');
+  return s;
+}
+
+function toGraphemes(s){
+  if (typeof Intl !== 'undefined' && Intl.Segmenter){
+    const seg = new Intl.Segmenter('ja', {granularity:'grapheme'});
+    return Array.from(seg.segment(s), x=>x.segment);
+  }
+  return Array.from(s);
+}
+
+/* ── DOM生成 ── */
+function makeSheet(title){
+  const sec=document.createElement('section');
+  sec.className='sheet';
+  sec.innerHTML = `
+    <div class="title">${title}</div>
+    <div class="gridArea">
+      <svg class="gridSVG" aria-hidden="true"></svg>
+      <div class="lines"></div>
+    </div>`;
+  return sec;
+}
+
+function drawGrid(svg, cols, rows, cell){
+  const w = Math.round(cols * cell), h = Math.round(rows * cell);
+  // クリップ防止のオフセット
+  const half = 0.5;
+  svg.setAttribute('viewBox', `${-half} ${-half} ${w + 1} ${h + 1}`);
+  svg.setAttribute('width', w);
+  svg.setAttribute('height', h);
+
+  let d = '';
+  for (let x=0; x<=w; x+=cell){ d += `M${x} 0V${h}`; }
+  for (let y=0; y<=h; y+=cell){ d += `M0 ${y}H${w}`; }
+
+  let path = svg.querySelector('path');
+  if(!path){
+    path = document.createElementNS('http://www.w3.org/2000/svg','path');
+    svg.appendChild(path);
+  }
+  path.setAttribute('d', d);
+}
+
+function makeLine(){ const d=document.createElement('div'); d.className='line'; return d; }
+function makeCell(text=''){ const d=document.createElement('div'); d.className='cell'; d.textContent=text; return d; }
+const isDisplaySpace = ch => ch === ' ';
+
+/* ページ生成 */
+function newPage(hand, mode, rows, cell){
+  const page = document.createElement('section');
+  page.className = 'page';
+  page.dataset.mode = mode;
+
+  const leftTitle  = hand === 'left'  ? 'うつす' : 'お手本';
+  const rightTitle = hand === 'left'  ? 'お手本' : 'うつす';
+  
+  const leftSheet  = makeSheet(leftTitle);
+  const rightSheet = makeSheet(rightTitle);
+  page.appendChild(leftSheet);
+  page.appendChild(rightSheet);
+  pagesEl.appendChild(page);
+
+  // 参照取得
+  const leftArea  = leftSheet.querySelector('.gridArea');
+  const rightArea = rightSheet.querySelector('.gridArea');
+  const leftLines = leftArea.querySelector('.lines');
+  const rightLines= rightArea.querySelector('.lines');
+  const leftSVG   = leftArea.querySelector('.gridSVG');
+  const rightSVG  = rightArea.querySelector('.gridSVG');
+
+  const modelIsLeft = (leftTitle === 'お手本');
+  const modelArea   = modelIsLeft ? leftArea   : rightArea;
+  const copyArea    = modelIsLeft ? rightArea  : leftArea;
+  const modelSVG    = modelIsLeft ? leftSVG    : rightSVG;
+  const copySVG     = modelIsLeft ? rightSVG   : leftSVG;
+  const modelLines  = modelIsLeft ? leftLines  : rightLines;
+  const copyLines   = modelIsLeft ? rightLines : leftLines;
+
+  // 1行の文字数計算（横書き用）または1列の文字数（縦書き用）
+  // 印刷安全マージンとして横書き時は少し余裕を持たせる（-2px）
+  const sheetWidth = leftSheet.clientWidth - 2;
+  const cs = getComputedStyle(leftSheet);
+  const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+  
+  // 横書き時の1行の最大文字数
+  const colsCap = Math.max(1, Math.floor((sheetWidth - pad) / cell));
+
+  // 共通：高さ（縦書きも横書きも「rows」入力値を行数/文字数として使用）
+  const h = (rows * cell) + 'px';
+  modelArea.style.height = copyArea.style.height = h;
+
+  if(mode === 'horizontal'){
+    // 横書き：幅を固定
+    const w = (colsCap * cell) + 'px';
+    modelArea.style.width = copyArea.style.width = w;
+    drawGrid(modelSVG, colsCap, rows, cell);
+    drawGrid(copySVG,  colsCap, rows, cell);
+  }else{
+    // 縦書き：初期幅は1列分
+    const w = cell + 'px';
+    modelArea.style.width = copyArea.style.width = w;
+    drawGrid(modelSVG, 1, rows, cell);
+    drawGrid(copySVG,  1, rows, cell);
+  }
+
+  return {
+    page, hand, mode,
+    modelArea, copyArea, modelLines, copyLines, modelSVG, copySVG,
+    colsCap, // 横書き時の「1行の文字数」
+    lines:0  // 消費した列数（縦）または行数（横）
+  };
+}
+
+/* ===== メイン描画 ===== */
+function render(){
+  pagesEl.innerHTML = '';
+
+  const cell = parseFloat(getComputedStyle(root).getPropertyValue('--cell')) || 52;
+  const rows = Math.max(1, parseInt(rowsEl.value || '12', 10));
+  const hand = currentHand();
+  const mode = currentMode();
+  updateUILabel();
+
+  const sanitized = sanitizeInput(textEl.value);
+  const units = toGraphemes(sanitized);
+
+  let page = newPage(hand, mode, rows, cell);
+  
+  // pos: 現在の行/列内の位置
+  let pos = 0;
+  let lineModel = null, lineCopy = null;
+
+  function openLine(){
+    if(mode === 'vertical'){
+      // 縦書き：列を追加（ページ幅いっぱいまで）
+      if (page.lines >= page.colsCap){
+        page = newPage(hand, mode, rows, cell);
+        pos = 0;
+      }
+      lineModel = makeLine(); lineCopy = makeLine();
+      page.modelLines.appendChild(lineModel);
+      page.copyLines.appendChild(lineCopy);
+      page.lines++;
+
+      // 幅を広げる
+      const w = (page.lines * cell) + 'px';
+      page.modelArea.style.width = w;
+      page.copyArea.style.width  = w;
+      drawGrid(page.modelSVG, page.lines, rows, cell);
+      drawGrid(page.copySVG,  page.lines, rows, cell);
+
+    }else{
+      // 横書き：行を追加（指定行数まで）
+      if(page.lines >= rows){
+        page = newPage(hand, mode, rows, cell);
+        pos = 0;
+      }
+      lineModel = makeLine(); lineCopy = makeLine();
+      page.modelLines.appendChild(lineModel);
+      page.copyLines.appendChild(lineCopy);
+      page.lines++;
+    }
+  }
+
+  openLine(); // 最初
+
+  for(const u of units){
+    // 改行処理
+    if(u === '\n'){
+      pos = 0;
+      openLine();
+      continue;
+    }
+
+    const ch = isDisplaySpace(u) ? '' : u;
+    lineModel.appendChild(makeCell(ch));
+    lineCopy.appendChild(makeCell(''));
+
+    pos++;
+
+    if(mode === 'vertical'){
+      // 縦書き折り返し（入力行数制限）
+      if(pos >= rows){
+        pos = 0; openLine();
+      }
+    }else{
+      // 横書き折り返し（ページ幅制限）
+      if(pos >= page.colsCap){
+        pos = 0; openLine();
+      }
+    }
+  }
+}
+
+// 初期実行
+root.style.setProperty('--cell', sizeEl.value + 'px');
+sizeVal.textContent = sizeEl.value + 'px';
+updateUILabel();
+render();
+</script>
+</body>
+</html>
